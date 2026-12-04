@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClashGuard — 前置订阅 → 住宅出口链路面板</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 24px; background: #f6f7f9; color: #1c1e21; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .card { background: #fff; border: 1px solid #e3e5e8; border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 13.5px; }
+  .kv b { font-weight: 600; text-align: right; word-break: break-all; }
+  .ok { color: #0a7d2c; } .bad { color: #c81e1e; } .warn { color: #b25e09; } .muted { color: #777; }
+  pre { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 10px; font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+  a { color: #0b5cad; }
+  .big { font-size: 22px; font-weight: 700; }
+  ul { margin: 6px 0; padding-left: 18px; font-size: 13.5px; }
+</style>
+</head>
+<body>
+<h1>ClashGuard</h1>
+<div class="sub">前置订阅 → 住宅出口链路状态 · 只读面板 · 每 20 秒自动刷新 · <span id="gen" class="muted"></span></div>
+<div class="grid">
+  <div class="card"><h2>出口检测</h2><div id="exit"></div></div>
+  <div class="card"><h2>链路状态（Clash 内核）</h2><div id="clash"></div></div>
+  <div class="card"><h2>看门狗（clash-force-global）</h2><div id="watchdog"></div></div>
+  <div class="card"><h2>泄露自查（本机侧）</h2><div id="system"></div></div>
+  <div class="card"><h2>事故诊断记录</h2><div id="diag"></div></div>
+  <div class="card"><h2>说明与边界</h2>
+    <ul>
+      <li>本面板<b>只读</b>：不改 Clash 配置、不切节点、不用备用出口。</li>
+      <li>WebRTC 泄露只能在浏览器里测：<a href="https://browserleaks.com/ip" target="_blank" rel="noopener">BrowserLeaks IP / WebRTC / DNS</a></li>
+      <li>PF 防火墙状态需要管理员权限读取，本服务不提权，所以不显示 PF 是否生效；PF 是否能拦住 Clash 退出后的直连，需要单独验证。</li>
+      <li>如已配置外部看门狗与诊断脚本，这里会显示它们生成的日志和诊断文件。</li>
+    </ul>
+  </div>
+</div>
+<div class="card" style="margin-top:14px"><h2>看门狗日志（最近 12 行）</h2><pre id="logtail">加载中…</pre></div>
+<script>
+function kv(k, v, cls) { return '<div class="kv"><span>' + k + '</span><b class="' + (cls||'') + '">' + v + '</b></div>'; }
+function yn(b, okTxt, badTxt) { return b ? '<span class="ok">' + okTxt + '</span>' : '<span class="bad">' + badTxt + '</span>'; }
+async function load() {
+  try {
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    document.getElementById('gen').textContent = '更新于 ' + s.generated_at;
+    const e = s.exit;
+    document.getElementById('exit').innerHTML =
+      '<div class="big ' + (e.matches_expected ? 'ok' : 'bad') + '">' + (e.ip || '无响应') + '</div>' +
+      kv('期望出口', s.expected_ip) +
+      kv('是否一致', e.ip ? yn(e.matches_expected, '一致', '不一致') : '<span class="bad">探测失败</span>') +
+      kv('归属', e.org || '—') +
+      kv('地点', [e.city, e.region, e.country].filter(Boolean).join(', ') || '—') +
+      kv('时区', e.timezone || '—') +
+      kv('探测时间', e.checked_at || '—') +
+      (e.error ? kv('错误', e.error, 'bad') : '');
+    const c = s.clash;
+    document.getElementById('clash').innerHTML = c.reachable ?
+      kv('模式', c.mode) + kv('TUN', yn(c.tun_enabled, '开', '关')) +
+      kv('GLOBAL', c.global_now) +
+      kv('前置组当前节点', c.front_group_now) +
+      kv('前置延迟', c.front_delay_ms != null ? c.front_delay_ms + ' ms' : '测不到', c.front_delay_ms != null ? '' : 'bad') +
+      kv('住宅出口选择', c.residential_now) +
+      kv('住宅出口延迟', c.residential_delay_ms != null ? c.residential_delay_ms + ' ms' : '测不到', c.residential_delay_ms != null ? '' : 'bad')
+      : '<span class="bad">内核无响应：' + (c.error || '') + '</span>';
+    const w = s.watchdog;
+    document.getElementById('watchdog').innerHTML =
+      kv('当前连续失败', String(w.current_fail_streak != null ? w.current_fail_streak : '—'), w.current_fail_streak ? 'bad' : 'ok') +
+      kv('最近探测', w.last_probe_at || '—') +
+      kv('24h 异常探测次数', String(w.wrong_probes_24h)) +
+      kv('24h 恢复次数', String(w.recoveries_24h)) +
+      kv('最近恢复', w.last_recovery_at || '—');
+    const y = s.system;
+    document.getElementById('system').innerHTML =
+      kv('到 1.1.1.1 的路由', y.route_interface_for_1_1_1_1 || '—') +
+      kv('是否走 TUN', yn(y.route_via_tun, '是', '否')) +
+      kv('系统 DNS', (y.system_dns_servers || []).join(', ') || '—') +
+      kv('en0 全局 IPv6', y.ipv6_global_present ? y.en0_global_ipv6.join(', ') : '无', y.ipv6_global_present ? 'warn' : 'ok') +
+      kv('PF 试运行脚本', y.pf_trial_script_present ? '在' : '不在') +
+      '<div class="muted" style="font-size:12px;margin-top:6px">' + y.pf_note + '<br>' + y.webrtc_note + '</div>';
+    const d = s.diag_files || [];
+    document.getElementById('diag').innerHTML = d.length ?
+      d.map(n => '<div class="kv"><span>' + n + '</span><b><a href="/diag/' + encodeURIComponent(n) + '" target="_blank">查看</a></b></div>').join('')
+      : '<span class="muted">还没有诊断记录（下次连续失败 ≥2 次时自动生成）</span>';
+    document.getElementById('logtail').textContent = (w.log_tail || []).join('\n') || '（无日志）';
+  } catch (err) {
+    document.getElementById('gen').textContent = '刷新失败：' + err;
+  }
+}
+load(); setInterval(load, 20000);
+</script>
+</body>
+</html>

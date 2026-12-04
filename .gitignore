@@ -1,0 +1,7 @@
+build/
+*.app
+*.dSYM
+.DS_Store
+__pycache__/
+*.pyc
+xcuserdata/
