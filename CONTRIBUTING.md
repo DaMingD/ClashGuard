@@ -24,7 +24,7 @@ Python 测试使用本机回环和模拟响应，Swift 校验读取同一份 Pyt
 
 ## Packaging · 打包
 
-`scripts/package.py` builds a universal Release app for arm64 and x86_64, strips debugging symbols, applies an ad hoc signature, verifies the extracted ZIP, and writes its SHA-256. Use distinct directories to check reproducibility with the same source and toolchain.
+`scripts/package.py` builds a universal Release app for arm64 and x86_64, strips debugging symbols, applies an ad hoc signature, verifies the extracted ZIP, and writes its SHA-256. To check reproducibility, build twice from the same checkout path with the same toolchain and separate build and output directories.
 
 ```sh
 python3 scripts/package.py --build-dir build/package-a --output dist/a
@@ -32,4 +32,4 @@ python3 scripts/package.py --build-dir build/package-b --output dist/b
 cmp dist/a/ClashGuard-macOS-universal.zip dist/b/ClashGuard-macOS-universal.zip
 ```
 
-打包规范化 ZIP 的时间戳、文件顺序和权限。比较相同源码与工具链的输出，跨 Xcode、SDK、macOS 或 Python 压缩库版本的校验值可能变化。正式发布前应检查归档路径、文件元数据、二进制字符串和截图是否含私人信息。
+打包规范化 ZIP 的时间戳、文件顺序和权限。使用同一源码检出路径与工具链、不同构建目录比较输出。更换检出路径可能改变 Mach-O UUID，更换 Xcode、SDK、macOS 或 Python 压缩库版本也可能改变校验值。正式发布前应检查归档路径、文件元数据、二进制字符串和截图是否含私人信息。
