@@ -28,22 +28,25 @@ struct StatusSnapshot: Decodable {
         let ipv6GlobalPresent: Bool
     }
 
-    let generatedAt, expectedIp: String
+    let generatedAt: String
+    let expectedIp: String?
     let exit: Exit
     let clash: Clash
     let watchdog: Watchdog
     let system: SystemChecks
     let diagFiles: [String]
+    let localFilesEnabled: Bool?
 }
 
 enum Health: Equatable {
-    case unavailable, kernelUnavailable, exitFailed, mismatch, healthy
+    case unavailable, kernelUnavailable, exitFailed, unconfigured, mismatch, healthy
 
     var title: String {
         switch self {
         case .unavailable: "状态未获取"
         case .kernelUnavailable: "Clash 内核无响应"
         case .exitFailed: "出口探测失败"
+        case .unconfigured: "未设期望出口"
         case .mismatch: "出口 IP 不一致"
         case .healthy: "出口正常"
         }
@@ -75,8 +78,8 @@ final class StatusStore: ObservableObject {
     private var refreshTask: Task<Void, Never>?
 
     init() {
-        defaults.register(defaults: ["ExpectedIP": "198.51.100.23", "ServicePort": 8787])
-        expectedIP = defaults.string(forKey: "ExpectedIP").flatMap(Self.normalizedIP) ?? "198.51.100.23"
+        defaults.register(defaults: ["ServicePort": 8787])
+        expectedIP = defaults.string(forKey: "ExpectedIP").flatMap(Self.normalizedIP) ?? ""
         let savedPort = defaults.integer(forKey: "ServicePort")
         port = (1...65535).contains(savedPort) ? savedPort : 8787
 
@@ -93,11 +96,16 @@ final class StatusStore: ObservableObject {
         guard errorMessage == nil, let snapshot else { return .unavailable }
         guard snapshot.clash.reachable else { return .kernelUnavailable }
         guard snapshot.exit.ok, let ip = snapshot.exit.ip else { return .exitFailed }
-        return Self.normalizedIP(ip) == expectedIP ? .healthy : .mismatch
+        guard let matches = matchesExpected(ip) else { return .unconfigured }
+        return matches ? .healthy : .mismatch
     }
 
-    func matchesExpected(_ ip: String) -> Bool {
-        Self.normalizedIP(ip) == expectedIP
+    var comparisonIP: String? {
+        Self.normalizedIP(expectedIP) ?? snapshot?.expectedIp
+    }
+
+    func matchesExpected(_ ip: String) -> Bool? {
+        comparisonIP.map { Self.normalizedIP(ip) == $0 }
     }
 
     func start() {
@@ -137,7 +145,8 @@ final class StatusStore: ObservableObject {
     }
 
     func save(expectedIP input: String, port portInput: String) throws {
-        guard let ip = Self.normalizedIP(input.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        let trimmedIP = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let ip = trimmedIP.isEmpty ? "" : Self.normalizedIP(trimmedIP) else {
             throw ServiceError.invalidIP
         }
         guard let newPort = Int(portInput.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -215,7 +224,7 @@ final class StatusStore: ObservableObject {
             throw ServiceError.missingResource
         }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.executableURL = try Self.pythonExecutable()
         process.arguments = ["-B", server.path]
         var environment = ProcessInfo.processInfo.environment
         environment["CLASHGUARD_PORT"] = String(port)
@@ -225,6 +234,38 @@ final class StatusStore: ObservableObject {
         process.standardOutput = FileHandle.nullDevice
         try process.run()
         child = process
+    }
+
+    private static func pythonExecutable() throws -> URL {
+        let files = FileManager.default
+        let environment = ProcessInfo.processInfo.environment
+        if let override = environment["CLASHGUARD_PYTHON"], !override.isEmpty {
+            guard override.hasPrefix("/"), files.isExecutableFile(atPath: override) else {
+                throw ServiceError.missingPython
+            }
+            return URL(fileURLWithPath: override)
+        }
+
+        // The /usr/bin/python3 shim can trigger an installation dialog on a fresh Mac.
+        let select = Process()
+        let output = Pipe()
+        select.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        select.arguments = ["--print-path"]
+        select.standardOutput = output
+        select.standardError = FileHandle.nullDevice
+        var paths = ["/Library/Developer/CommandLineTools/usr/bin/python3"]
+        if (try? select.run()) != nil {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            select.waitUntilExit()
+            if select.terminationStatus == 0 {
+                let directory = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                paths.insert(directory + "/usr/bin/python3", at: 0)
+            }
+        }
+        guard let python = paths.first(where: { files.isExecutableFile(atPath: $0) }) else {
+            throw ServiceError.missingPython
+        }
+        return URL(fileURLWithPath: python)
     }
 
     private func stopChild() {
@@ -251,14 +292,15 @@ final class StatusStore: ObservableObject {
 }
 
 private enum ServiceError: LocalizedError {
-    case invalidIP, invalidPort, missingResource, startFailed(Int), invalidResponse(Int), http(Int), invalidDiagnostic
+    case invalidIP, invalidPort, missingResource, missingPython, startFailed(Int), invalidResponse(Int), http(Int), invalidDiagnostic
 
     var errorDescription: String? {
         switch self {
         case .invalidIP: "请输入有效的 IPv4 或 IPv6 地址。"
         case .invalidPort: "请输入 1 至 65535 之间的端口。"
         case .missingResource: "App 缺少内置服务资源 server.py。"
-        case .startFailed(let port): "内置服务无法在 127.0.0.1:\(port) 启动。请检查端口和 /usr/bin/python3。"
+        case .missingPython: "未找到 Python。请在终端运行 xcode-select --install，或先启动独立服务。"
+        case .startFailed(let port): "内置服务无法在 127.0.0.1:\(port) 启动。请确认端口空闲且 Python 3.9+ 能正常运行。"
         case .invalidResponse(let port): "127.0.0.1:\(port) 的响应不符合 ClashGuard 状态格式。"
         case .http(let code): "本地服务返回 HTTP \(code)。"
         case .invalidDiagnostic: "诊断文件名无效。"

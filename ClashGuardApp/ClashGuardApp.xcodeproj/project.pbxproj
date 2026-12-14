@@ -17,8 +17,8 @@
 
 /* Begin PBXFileReference section */
 		0376D759CC4BDD68B6AC0C2C /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
-		62EA9A966ABDCAE578C34C18 /* dashboard.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = dashboard.html; sourceTree = "<group>"; };
-		65D6755F0CA8E35E3752D828 /* server.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = server.py; sourceTree = "<group>"; };
+		62EA9A966ABDCAE578C34C18 /* dashboard.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = dashboard.html; path = ../ClashGuard/dashboard.html; sourceTree = SOURCE_ROOT; };
+		65D6755F0CA8E35E3752D828 /* server.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; name = server.py; path = ../ClashGuard/server.py; sourceTree = SOURCE_ROOT; };
 		7965AD9330B67EFF5D0334E7 /* ClashGuardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClashGuardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		83F6DC257827C8B79731F36B /* ClashGuardMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClashGuardMain.swift; sourceTree = "<group>"; };
 		9D43775C73443E66EB52313B /* PanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelView.swift; sourceTree = "<group>"; };
@@ -160,7 +160,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.ClashGuardApp;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;
@@ -239,7 +239,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.ClashGuardApp;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;

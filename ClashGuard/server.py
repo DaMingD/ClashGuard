@@ -25,10 +25,21 @@ SOCK = os.environ.get("CLASHGUARD_CONTROLLER_SOCKET",
 WATCHDOG_LOG = os.path.join(HOME, ".local/state-clash-force-global.log")
 STATE_FILE = os.path.join(HOME, ".local/state-clash-ipcheck")
 DIAG_DIR = os.path.join(HOME, ".local/clash-diag")
-WANT_IP = str(ipaddress.ip_address(os.environ.get("CLASHGUARD_EXPECTED_IP", "198.51.100.23")))
+WANT_IP = None
 FRONT_GROUP = os.environ.get("CLASHGUARD_FRONT_GROUP", "前置节点")
 RESIDENTIAL_GROUP = os.environ.get("CLASHGUARD_RESIDENTIAL_GROUP", "住宅出口")
-PORT = int(os.environ.get("CLASHGUARD_PORT", "8787"))
+PROXY_PORT = 7897
+LOCAL_FILES = os.environ.get("CLASHGUARD_LOCAL_FILES") == "1"
+
+
+def configured_port(key, default):
+    try:
+        value = int(os.environ.get(key, default))
+        if 1 <= value <= 65535:
+            return value
+    except ValueError:
+        pass
+    raise SystemExit(f"{key} must be a port from 1 to 65535.")
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -39,14 +50,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def mihomo(path):
-    conn = UnixHTTPConnection("localhost", timeout=4)
-    conn.request("GET", path)
-    resp = conn.getresponse()
-    data = resp.read()
-    conn.close()
-    if resp.status != 200:
-        raise RuntimeError("mihomo %s -> HTTP %s" % (path, resp.status))
-    return json.loads(data.decode("utf-8"))
+    with closing(UnixHTTPConnection("localhost", timeout=4)) as conn:
+        conn.request("GET", path)
+        with conn.getresponse() as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Mihomo controller returned HTTP {resp.status}")
+            return json.load(resp)
 
 
 def mihomo_delay(name, timeout_ms):
@@ -78,13 +87,13 @@ def exit_probe(refresh=False):
             data = {"ok": False, "ip": None, "error": str(e)[:140]}
 
         data["checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        data["matches_expected"] = data["ip"] == WANT_IP
+        data["matches_expected"] = data["ip"] is not None and data["ip"] == WANT_IP
         _cache.update(t=time.monotonic(), data=data)
         return data
 
 
 def exit_proxy_connection():
-    conn = http.client.HTTPSConnection("127.0.0.1", 7897, timeout=8)
+    conn = http.client.HTTPSConnection("127.0.0.1", PROXY_PORT, timeout=8)
     conn.set_tunnel("ipinfo.io", 443)
     return conn
 
@@ -114,17 +123,24 @@ def system_checks():
         "system_dns_servers": servers,
         "en0_global_ipv6": v6,
         "ipv6_global_present": len(v6) > 0,
-        "pf_trial_script_present": os.path.exists(os.path.join(HOME, "Clash-Leak-Trial/trial.sh")),
         "pf_note": "PF rules need admin rights to inspect; this service never elevates, so PF state is not read here.",
         "webrtc_note": "WebRTC leak can only be tested inside a browser; use the BrowserLeaks link on the dashboard.",
     }
 
 
 def watchdog_stats():
+    return read_watchdog_stats() if LOCAL_FILES else {
+        "current_fail_streak": None, "last_probe_at": None, "wrong_probes_24h": 0,
+        "recoveries_24h": 0, "last_recovery_at": None, "diag_events": [], "log_tail": [],
+    }
+
+
+def read_watchdog_stats():
     fails = None
     last_probe = None
     try:
-        parts = open(STATE_FILE).read().split()
+        with open(STATE_FILE, encoding="utf-8") as f:
+            parts = f.read().split()
         last_probe = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(parts[0])))
         fails = int(parts[1])
     except Exception:
@@ -170,6 +186,8 @@ def watchdog_stats():
 
 
 def list_diag():
+    if not LOCAL_FILES:
+        return []
     try:
         names = [n for n in os.listdir(DIAG_DIR) if n.startswith("diag-") and n.endswith(".txt")
                  and os.path.isfile(os.path.join(DIAG_DIR, n)) and not os.path.islink(os.path.join(DIAG_DIR, n))]
@@ -187,15 +205,23 @@ def selected_delay_ms(node, timeout_ms):
     return None
 
 
+def selected_node(group):
+    if group:
+        try:
+            return mihomo("/proxies/" + urllib.parse.quote(group, safe="")).get("now")
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return None
+
+
 def build_status(refresh=False):
     st = {"generated_at": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "expected_ip": WANT_IP}
     try:
         cfg = mihomo("/configs")
         clash = {"reachable": True, "mode": cfg.get("mode"), "tun_enabled": (cfg.get("tun") or {}).get("enable")}
-        clash["global_now"] = mihomo("/proxies/GLOBAL").get("now")
-        fg = mihomo("/proxies/" + urllib.parse.quote(FRONT_GROUP, safe=""))
-        clash["front_group_now"] = fg.get("now")
-        clash["residential_now"] = mihomo("/proxies/" + urllib.parse.quote(RESIDENTIAL_GROUP, safe="")).get("now")
+        clash["global_now"] = selected_node("GLOBAL")
+        clash["front_group_now"] = selected_node(FRONT_GROUP)
+        clash["residential_now"] = selected_node(RESIDENTIAL_GROUP)
         clash["front_delay_ms"] = selected_delay_ms(clash["front_group_now"], 3000)
         clash["residential_delay_ms"] = selected_delay_ms(clash["residential_now"], 4000)
         st["clash"] = clash
@@ -204,6 +230,7 @@ def build_status(refresh=False):
     st["exit"] = exit_probe(refresh)
     st["watchdog"] = watchdog_stats()
     st["system"] = system_checks()
+    st["local_files_enabled"] = LOCAL_FILES
     st["diag_files"] = list_diag()
     return st
 
@@ -221,27 +248,58 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(b)
 
     def do_GET(self):
+        port = self.server.server_port
+        allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+        if port == 80:
+            allowed_hosts += ("127.0.0.1", "localhost")
+        if self.headers.get("Host") not in allowed_hosts:
+            self._send(403, "use the loopback address with its port", "text/plain; charset=utf-8")
+            return
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/status":
             self._send(200, json.dumps(build_status(urllib.parse.parse_qs(u.query).get("refresh") == ["1"]), ensure_ascii=False), "application/json; charset=utf-8")
         elif u.path == "/":
             self._send(200, HTML, "text/html; charset=utf-8")
-        elif u.path.startswith("/diag/"):
-            name = os.path.basename(urllib.parse.unquote(u.path[len("/diag/"):]))
+        elif LOCAL_FILES and u.path.startswith("/diag/"):
+            name = urllib.parse.unquote(u.path[len("/diag/"):])
             p = os.path.join(DIAG_DIR, name)
-            if name.startswith("diag-") and name.endswith(".txt") and os.path.isfile(p) and not os.path.islink(p):
-                with open(p, errors="replace") as f:
-                    self._send(200, f.read(), "text/plain; charset=utf-8")
-            else:
-                self._send(404, "not found", "text/plain; charset=utf-8")
+            if "/" not in name and name.startswith("diag-") and name.endswith(".txt"):
+                try:
+                    if os.path.isfile(p):
+                        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+                            body = f.read()
+                        self._send(200, body, "text/plain; charset=utf-8")
+                        return
+                except OSError:
+                    pass
+            self._send(404, "not found", "text/plain; charset=utf-8")
         else:
             self._send(404, "not found", "text/plain; charset=utf-8")
 
 
 if __name__ == "__main__":
-    print("ClashGuard on http://127.0.0.1:%d (read-only)" % PORT)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    expected = os.environ.get("CLASHGUARD_EXPECTED_IP", "").strip()
+    if expected:
+        try:
+            WANT_IP = str(ipaddress.ip_address(expected))
+        except ValueError:
+            raise SystemExit("CLASHGUARD_EXPECTED_IP must be an IPv4 or IPv6 address, or empty.") from None
+    port = configured_port("CLASHGUARD_PORT", "8787")
+    PROXY_PORT = configured_port("CLASHGUARD_PROXY_PORT", "7897")
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as error:
+        raise SystemExit(f"Could not listen on 127.0.0.1:{port}: {error.strerror}") from None
+    with server:
+        print(f"ClashGuard on http://127.0.0.1:{port} (read-only)", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

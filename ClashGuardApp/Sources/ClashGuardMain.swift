@@ -71,7 +71,7 @@ extension Health {
         switch self {
         case .healthy: .green
         case .exitFailed, .mismatch: .red
-        case .kernelUnavailable, .unavailable: .gray
+        case .kernelUnavailable, .unavailable, .unconfigured: .gray
         }
     }
 }

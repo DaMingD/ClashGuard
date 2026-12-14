@@ -95,11 +95,15 @@ struct PanelView: View {
             case .overview:
                 overview(status)
             case .watchdog:
-                watchdog(status.watchdog)
+                if status.localFilesEnabled == false {
+                    Card(title: "看门狗") { Text("未启用本地日志读取").foregroundStyle(.secondary) }
+                } else {
+                    watchdog(status.watchdog)
+                }
             case .privacy:
                 privacy(status.system)
             case .incidents:
-                incidents(status.diagFiles)
+                incidents(status.diagFiles, enabled: status.localFilesEnabled != false)
             case .settings:
                 EmptyView()
             }
@@ -112,7 +116,7 @@ struct PanelView: View {
     private func overview(_ status: StatusSnapshot) -> some View {
         let exit = status.exit
         let clash = status.clash
-        let comparison = exit.ok ? exit.ip.map { store.matchesExpected($0) ? "一致" : "不一致" } : nil
+        let comparison = exit.ip.flatMap(store.matchesExpected).map { $0 ? "一致" : "不一致" }
         return VStack(spacing: 12) {
             Card(title: "出口检测") {
                 HStack(alignment: .firstTextBaseline) {
@@ -124,8 +128,8 @@ struct PanelView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(store.health.color)
                 }
-                field("期望 IP", store.expectedIP)
-                field("是否一致", comparison ?? "探测失败")
+                field("期望 IP", store.comparisonIP ?? "未设置")
+                field("是否一致", comparison ?? (exit.ok ? "未比较" : "探测失败"))
                 field("ISP / 机构", exit.org)
                 field("地点", [exit.city, exit.region, exit.country].compactMap { $0 }.joined(separator: " · "))
                 field("时区", exit.timezone)
@@ -183,10 +187,10 @@ struct PanelView: View {
         }
     }
 
-    private func incidents(_ names: [String]) -> some View {
+    private func incidents(_ names: [String], enabled: Bool) -> some View {
         Card(title: "事故诊断记录") {
             if names.isEmpty {
-                Text("暂无诊断记录").foregroundStyle(.secondary)
+                Text(enabled ? "暂无诊断记录" : "未启用本地诊断读取").foregroundStyle(.secondary)
             } else {
                 ForEach(names, id: \.self) { name in
                     Button {
@@ -279,7 +283,7 @@ private struct SettingsView: View {
     var body: some View {
         Card(title: "设置") {
             LabeledContent("期望出口 IP") {
-                TextField("期望出口 IP", text: $ip)
+                TextField("留空时使用服务设置", text: $ip)
                     .labelsHidden()
                     .frame(width: 215)
             }
@@ -304,7 +308,7 @@ private struct SettingsView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(ip == store.expectedIP && port == String(store.port))
-                if let apiIP = store.snapshot?.expectedIp, apiIP != store.expectedIP {
+                if let apiIP = store.snapshot?.expectedIp, !store.expectedIP.isEmpty, apiIP != store.expectedIP {
                     Text("已有服务的期望 IP 为 \(apiIP)，本面板按上述设置比较。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
